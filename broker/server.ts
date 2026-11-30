@@ -24,7 +24,7 @@ import {
 } from './catalog.ts';
 import { recordInvoke, recordRefresh, recordSearch, serveMetrics } from './metrics.ts';
 import type { InvokeOutcome } from './metrics.ts';
-import { CatalogMappingError, parseToolMap } from './tool-map.ts';
+import { CatalogMappingError, parseToolMap, targetPrefix } from './tool-map.ts';
 
 function env(name: string) {
   const value = process.env[name];
@@ -63,7 +63,10 @@ checkEndpoint(new URL(fullIssuer));
 checkEndpoint(fullUrl);
 const targetMap = process.env.BROKER_TOOL_SERVERS === undefined
   ? undefined : parseToolMap(process.env.BROKER_TOOL_SERVERS);
+const useTargetPrefix = process.env.BROKER_TARGET_PREFIX === 'true';
+if (targetMap && useTargetPrefix) throw new Error('Choose one tool mapping mode');
 function resolveServer(name: string) {
+  if (useTargetPrefix) return targetPrefix(name);
   const server = targetMap ? targetMap.get(name) : process.env.BROKER_SERVER_NAME ?? 'default';
   if (!server) throw new CatalogMappingError();
   return server;

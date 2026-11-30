@@ -4,6 +4,12 @@ import { z } from 'zod';
 
 export class CatalogMappingError extends Error {}
 
+export function targetPrefix(name: string) {
+  const separator = name.indexOf('_');
+  if (separator < 1 || separator === name.length - 1) throw new CatalogMappingError();
+  return name.slice(0, separator);
+}
+
 export function parseToolMap(json: string) {
   return new Map(Object.entries(z.record(z.string().min(1), z.string().min(1)).parse(JSON.parse(json))));
 }

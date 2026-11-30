@@ -1,0 +1,5 @@
+apiVersion: v2
+name: agentgateway-search
+description: MCP search broker for agentgateway
+type: application
+version: 0.1.0

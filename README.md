@@ -59,7 +59,9 @@ For exploratory queries, pass `detail: "compact"` to `search_tools` to get quali
 
 ## Gateway tool map
 
-Before deploying a multiplexed route, export the gateway's complete configured inventory of qualified names and target labels as a JSON object. Include every tool the deployment may authorize, including restricted tools. Compare it with the broker's deployment environment.
+For agentgateway routes that qualify every tool as `target_tool`, set `BROKER_TARGET_PREFIX=true`. Target names must exclude underscores. The broker discovers tools with the caller's token and derives the server label from each returned name.
+
+For gateways with a custom naming scheme, export the gateway's complete configured inventory of qualified names and target labels as a JSON object. Include every tool the deployment may authorize, including restricted tools. Compare it with the broker's deployment environment.
 
 ```sh
 node broker/tool-map.ts gateway-tool-inventory.json
@@ -70,3 +72,11 @@ The check exits nonzero for missing, mismatched, or extra entries. A visible too
 ## Metrics
 
 Scrape `GET /metrics` on `BROKER_METRICS_PORT`. Catalog metrics report refresh duration, decoded page and byte totals, and whether the index was reused or rebuilt. Search and invoke metrics report fixed outcome counts. Metrics carry no caller identifiers, search text, tool names, or arguments.
+
+## Helm
+
+Use the Git chart at `chart/` with the release name as the broker Service name. Set `image` to the broker image, `gatewayName` to the calling Gateway in the release namespace, and `env` to the broker environment entries listed above. Supply the exchange credential with a Kubernetes Secret reference. The consuming repository owns the HTTPRoute and OAuth policy.
+
+```sh
+helm upgrade --install mcp-search ./chart -n agentgateway-system -f home-values.yaml
+```

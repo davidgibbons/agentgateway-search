@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { buildCatalog, checkDepth, validateArguments, ValidationTimeout } from './catalog.ts';
-import { compareToolMaps, parseToolMap } from './tool-map.ts';
+import { CatalogMappingError, compareToolMaps, parseToolMap, targetPrefix } from './tool-map.ts';
 
 test('BM25 uses split names and nested properties, with exact names and server filters taking precedence', t => {
   const schema = { type: 'object', properties: { options: {
@@ -47,6 +47,14 @@ test('validation resolves local references, leaves values uncoerced, and rejects
   assert.equal(await validateArguments({ $ref: 'https://invalid.example/schema' }, {}, signal), null);
   assert.equal(await validateArguments({ $schema: 'https://invalid.example/dialect' }, {}, signal), null);
   assert.throws(() => checkDepth(JSON.parse('['.repeat(50) + '0' + ']'.repeat(50))), /nesting/);
+});
+
+test('gateway target prefixes follow live qualified names', () => {
+  assert.equal(targetPrefix('grafana_list_datasources'), 'grafana');
+  assert.equal(targetPrefix('new-target_new_tool'), 'new-target');
+  for (const invalid of ['bare', '_tool', 'target_']) {
+    assert.throws(() => targetPrefix(invalid), CatalogMappingError);
+  }
 });
 
 test('deployment map check distinguishes missing, mismatched and extra tool names', () => {
