@@ -1,0 +1,22 @@
+{
+  "name": "tool-broker",
+  "license": "Apache-2.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node broker/server.ts",
+    "test": "node --test broker/*.test.ts",
+    "check": "tsc --noEmit --strict --erasableSyntaxOnly --skipLibCheck --target es2023 --module nodenext --allowImportingTsExtensions broker/*.ts"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "ajv": "8.20.0",
+    "ajv-formats": "3.0.1",
+    "jose": "6.2.18",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.4",
+    "typescript": "5.9.3"
+  }
+}

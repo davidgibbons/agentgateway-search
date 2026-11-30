@@ -1,0 +1,10 @@
+*
+!Dockerfile
+!LICENSE
+!package.json
+!package-lock.json
+!broker/
+!broker/catalog.ts
+!broker/server.ts
+!broker/metrics.ts
+!broker/tool-map.ts

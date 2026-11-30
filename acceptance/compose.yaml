@@ -1,0 +1,50 @@
+services:
+  ingress:
+    image: python:3.14.5-slim
+    command: [python, -B, /fixture/relay.py]
+    volumes: [./relay.py:/fixture/relay.py:ro]
+    ports: ["127.0.0.1::3000", "127.0.0.1::8080"]
+    networks: [entry, front]
+  target:
+    image: python:3.14.5-slim
+    command: [python, -B, /fixture/service.py, target]
+    volumes:
+      - ./service.py:/fixture/service.py:ro
+      - ${RUN_DIR}/effects:/data
+    networks: [upstream]
+  issuer:
+    image: python:3.14.5-slim
+    command: [python, -B, /fixture/service.py, issuer]
+    environment:
+      SECRET: ${EXCHANGE_SECRET}
+    volumes:
+      - ./service.py:/fixture/service.py:ro
+      - ${RUN_DIR}/issuer:/data:ro
+    networks: [front]
+  full:
+    image: cr.agentgateway.dev/agentgateway:v1.7.0
+    command: ["-f", "/fixture/config.json"]
+    volumes:
+      - ${RUN_DIR}/gateway:/fixture:ro
+    networks: [front, upstream]
+  candidate:
+    profiles: [candidate]
+    image: ${BROKER_IMAGE:-broker-candidate:local}
+    environment:
+      BROKER_PORT: "8080"
+      BROKER_FULL_URL: http://full:3000/mcp
+      BROKER_ISSUER: http://issuer:8080
+      BROKER_LEAN_AUDIENCE: https://fixture.invalid/mcp
+      BROKER_FULL_AUDIENCE: https://fixture.invalid/mcp-full
+      BROKER_CLIENT_ID: https://fixture.invalid/mcp
+      BROKER_CLIENT_SECRET: ${EXCHANGE_SECRET}
+      BROKER_TEST_CLOCK_FILE: /clock/now
+    volumes:
+      - ${RUN_DIR}/clock:/clock:ro
+    networks: [front]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+networks:
+  entry: {}
+  front: {internal: true}
+  upstream: {internal: true}
