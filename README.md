@@ -55,6 +55,8 @@ The broker admits up to 16 pending exchanges within the 256-session capacity. An
 
 ## Progressive disclosure
 
+Call `search_tools({})` to see which services the caller can use. Each entry in `services` contains the `server` label, its `toolCount`, and up to three qualified tool names in `examples`. Pass `server` to scope the overview to one service. An empty catalog returns `{"services":[]}`. An overview exceeding the 256 KiB search budget returns `response_too_large`.
+
 For exploratory queries, pass `detail: "compact"` to `search_tools` to get qualified names, server labels, one-line descriptions capped at 240 characters, and available MCP risk hints. Search for the chosen tool by exact name with `limit: 1` to load its full schema. Omit `detail` for the default full response. If you already know the tool name and arguments, call `invoke_tool` directly.
 
 ## Gateway tool map

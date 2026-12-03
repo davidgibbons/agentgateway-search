@@ -101,7 +101,7 @@ const accessGrant = 'urn:ietf:params:oauth:token-type:access_token';
 const service = { name: 'tool-broker', version: '1.0.0' };
 
 const searchArgs = z.strictObject({
-  query: z.string().min(1).max(512).refine(value => value.trim().length > 0),
+  query: z.string().min(1).max(512).refine(value => value.trim().length > 0).optional(),
   server: z.string().min(1).optional(),
   limit: z.number().int().min(1).max(10).default(5),
   detail: z.enum(['full', 'compact']).default('full'),
@@ -111,8 +111,8 @@ const invokeArgs = z.strictObject({
   arguments: z.record(z.string(), z.unknown()),
 });
 const tools: Tool[] = [
-  { name: 'search_tools', description: 'Find callable tools and the arguments they accept.',
-    inputSchema: { type: 'object', additionalProperties: false, required: ['query'], properties: {
+  { name: 'search_tools', description: 'Call with {} to see available services, tool counts, and example names. Supply a query to find tools and their arguments.',
+    inputSchema: { type: 'object', additionalProperties: false, properties: {
       query: { type: 'string', minLength: 1, maxLength: 512 }, server: { type: 'string', minLength: 1 },
       limit: { type: 'integer', minimum: 1, maximum: 10, default: 5 },
       detail: { type: 'string', enum: ['full', 'compact'], default: 'full',
@@ -516,7 +516,7 @@ class Session {
       this.checkAuthority();
       if (!this.initialized) return fail('initialize_required');
       if (params.task !== undefined) throw new McpError(-32602, 'Task execution is unsupported');
-      const search = params.name === 'search_tools' ? searchArgs.safeParse(params.arguments) : undefined;
+      const search = params.name === 'search_tools' ? searchArgs.safeParse(params.arguments === undefined ? {} : params.arguments) : undefined;
       const invoke = params.name === 'invoke_tool' ? invokeArgs.safeParse(params.arguments) : undefined;
       if (!search && !invoke) return fail('tool_unavailable');
       if (search?.success === false || invoke?.success === false) return fail('invalid_arguments');
@@ -527,6 +527,13 @@ class Session {
       if (this.revision !== revision) return fail('catalog_changed');
       if (search?.success) {
         const { query, server, limit, detail } = search.data;
+        if (query === undefined) {
+          const services = catalog.overview(server);
+          const overview = result({ services });
+          if (Buffer.byteLength(JSON.stringify(overview)) > searchBudget) return failure('response_too_large');
+          recordSearch(services.length, false);
+          return overview;
+        }
         const matches = [];
         const omitted = { oversizedSchemas: 0, responseBudget: 0 };
         let matchBytes = 0;

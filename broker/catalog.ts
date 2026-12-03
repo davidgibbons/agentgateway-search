@@ -89,6 +89,20 @@ export function buildCatalog(definitions: Definition[], resolveServer: (name: st
 
   return {
     tools,
+    overview(server?: string) {
+      const services = new Map<string, { server: string; toolCount: number; examples: string[] }>();
+      for (const hit of tools.values()) {
+        if (server !== undefined && hit.server !== server) continue;
+        let service = services.get(hit.server);
+        if (!service) {
+          service = { server: hit.server, toolCount: 0, examples: [] };
+          services.set(hit.server, service);
+        }
+        service.toolCount++;
+        if (service.examples.length < 3) service.examples.push(hit.name);
+      }
+      return Array.from(services.values());
+    },
     *candidates(query: string, server: string | undefined, limit: number): Generator<Hit> {
       const exact = limit === 1 ? tools.get(query) : undefined;
       if (exact && (server === undefined || exact.server === server)) yield exact;

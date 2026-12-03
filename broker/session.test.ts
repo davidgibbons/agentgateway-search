@@ -134,6 +134,7 @@ for (const splitIssuer of [false, true]) test(
     }));
     const mappings = Object.fromEntries(['interact', 'second_page', 'interact_oversized', 'backup',
       ...largeTools.map(tool => tool.name)].map(name => [name, 'fixture']));
+    mappings.second_page = 'secondary';
     const upstream = await listen(async (req, res) => {
       const sessionId = req.headers['mcp-session-id'];
       if (sessionId) upstreamProtocols.add(req.headers['mcp-protocol-version']);
@@ -167,6 +168,7 @@ for (const splitIssuer of [false, true]) test(
             return params?.cursor ? { tools: largeTools.slice(10) } :
               { tools: [interact, ...largeTools.slice(0, 10)], nextCursor: 'next' };
           }
+          if (subject === 'bob') return { tools: [interact] };
           if (!params?.cursor) return { tools: [interact], nextCursor: 'next' };
           if (breakSecondPage) throw new McpError(-32603, 'Page unavailable');
           return { tools: [{ name: 'second_page', inputSchema: schema }] };
@@ -335,6 +337,12 @@ for (const splitIssuer of [false, true]) test(
     assert.equal(alice.transport.sessionId, sessionId);
     assert.equal(aliceExchanges, 1);
     assert.equal(dispatches, 0);
+    const overview = (client: Client) => client.callTool({ name: 'search_tools', arguments: {} });
+    const fixture = { server: 'fixture', toolCount: 1, examples: ['interact'] };
+    assert.deepEqual((await overview(alice.client)).structuredContent, { services: [
+      fixture, { server: 'secondary', toolCount: 1, examples: ['second_page'] },
+    ] });
+    assert.deepEqual((await overview(bob.client)).structuredContent, { services: [fixture] });
     breakSecondPage = true;
     const failed = await search();
     assert.equal(failed.isError, true);
@@ -357,6 +365,9 @@ for (const splitIssuer of [false, true]) test(
     }
     for (const pages of [1, 2]) {
       largeCatalogPages = pages;
+      assert.deepEqual((await overview(alice.client)).structuredContent, { services: [
+        { server: 'fixture', toolCount: 21, examples: ['interact', 'reference_0', 'reference_1'] },
+      ] });
       const listed = await searchQuery('interact');
       assert.equal((listed.structuredContent?.matches as { name: string }[])[0].name, 'interact');
       const reply = await invoke(alice.client, `alice-layout-${pages}`, () => {});
