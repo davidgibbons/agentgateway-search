@@ -17,6 +17,8 @@ python3 acceptance/run.py fixture
 python3 acceptance/run.py verify tool-broker:local
 ```
 
+GitHub Actions tests pull requests and pushes. After tests pass on `main` or a `v*` tag, it publishes a Linux amd64/arm64 image to `ghcr.io/<owner>/<repository>`, tagged with the full commit SHA on `main` or the release tag. Pulling a private package requires registry read access.
+
 Verification uses synthetic credentials and a disposable gateway. Success prints `Four broker gates PASS`.
 
 ## Run
