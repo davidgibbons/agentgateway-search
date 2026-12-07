@@ -120,6 +120,7 @@ for (const splitIssuer of [false, true]) test(
     let boundaryDescription: string | undefined;
     let boundaryTitle: string | undefined;
     let breakSecondPage = false;
+    let hideSecondPage = false;
     let largeCatalogPages = 0;
     let includeUnmapped = false;
     let includeOversized = false;
@@ -129,6 +130,7 @@ for (const splitIssuer of [false, true]) test(
     let cancellations = 0;
     let droppedCalls = 0;
     const schema = { type: 'object' as const, properties: { label: { type: 'string' } }, required: ['label'] };
+    const outputSchema = { type: 'object' as const, properties: { message: { type: 'string' } }, required: ['message'] };
     const largeTools = Array.from({ length: 20 }, (_, index) => ({
       name: `reference_${index}`, inputSchema: { ...schema, description: 'x'.repeat(64 * 1024) },
     }));
@@ -161,17 +163,18 @@ for (const splitIssuer of [false, true]) test(
             { name: 'interact_oversized', description: 'A'.repeat(400),
               annotations: { readOnlyHint: true, title: 'Detailed tool title' },
               inputSchema: { ...schema, description: 'x'.repeat(98 * 1024) } },
-            { name: 'backup', description: 'interact', inputSchema: schema },
+            { name: 'backup', description: 'interact', inputSchema: schema,
+              outputSchema: { ...outputSchema, description: 'x'.repeat(98 * 1024) } },
           ] };
           if (largeCatalogPages === 1) return { tools: [interact, ...largeTools] };
           if (largeCatalogPages === 2) {
             return params?.cursor ? { tools: largeTools.slice(10) } :
               { tools: [interact, ...largeTools.slice(0, 10)], nextCursor: 'next' };
           }
-          if (subject === 'bob') return { tools: [interact] };
+          if (subject === 'bob' || hideSecondPage) return { tools: [interact] };
           if (!params?.cursor) return { tools: [interact], nextCursor: 'next' };
           if (breakSecondPage) throw new McpError(-32603, 'Page unavailable');
-          return { tools: [{ name: 'second_page', inputSchema: schema }] };
+          return { tools: [{ name: 'second_page', inputSchema: schema, outputSchema }] };
         });
         server.setRequestHandler(CallToolRequestSchema, async ({ params }, extra) => {
           dispatches++;
@@ -332,8 +335,13 @@ for (const splitIssuer of [false, true]) test(
     }, CallToolResultSchema);
     const search = () => searchQuery('second_page');
     const sessionId = alice.transport.sessionId;
+    const advertised = (await alice.client.listTools()).tools.find(tool => tool.name === 'search_tools');
+    assert.partialDeepStrictEqual(advertised?.inputSchema.properties?.query, { pattern: '\\S' });
+    assert.deepEqual((await searchQuery(' \t ')).structuredContent, { code: 'invalid_arguments' });
     assert.deepEqual((await search()).structuredContent, { code: 'catalog_unavailable' });
-    assert.match(JSON.stringify(await search()), /second_page/);
+    assert.deepEqual((await search()).structuredContent, { matches: [
+      { name: 'second_page', server: 'secondary', description: '', inputSchema: schema },
+    ] });
     assert.equal(alice.transport.sessionId, sessionId);
     assert.equal(aliceExchanges, 1);
     assert.equal(dispatches, 0);
@@ -343,11 +351,36 @@ for (const splitIssuer of [false, true]) test(
       fixture, { server: 'secondary', toolCount: 1, examples: ['second_page'] },
     ] });
     assert.deepEqual((await overview(bob.client)).structuredContent, { services: [fixture] });
+    const getSchemas = (client: Client, names: string[]) =>
+      client.callTool({ name: 'get_tool_schemas', arguments: { names } });
+    const selected = await getSchemas(alice.client, ['second_page', 'interact']);
+    assert.deepEqual(selected.structuredContent, { matches: [
+      { name: 'second_page', server: 'secondary', description: '', inputSchema: schema, outputSchema },
+      { name: 'interact', server: 'fixture', description: '', inputSchema: schema },
+    ] });
+    const hidden = await getSchemas(bob.client, ['interact', 'second_page']);
+    assert.deepEqual(hidden, await getSchemas(bob.client, ['interact', 'missing']));
+    assert.deepEqual(hidden.structuredContent, { code: 'tool_unavailable' });
+    assert.deepEqual((await getSchemas(alice.client, [])).structuredContent, { code: 'invalid_arguments' });
+    assert.equal(dispatches, 0);
     breakSecondPage = true;
     const failed = await search();
     assert.equal(failed.isError, true);
     assert.doesNotMatch(JSON.stringify(failed), /second_page/);
     breakSecondPage = false;
+
+    assert.deepEqual(await getSchemas(alice.client, ['second_page', 'interact']), selected);
+    hideSecondPage = true;
+    assert.deepEqual((await search()).structuredContent, { matches: [] });
+    assert.deepEqual(await getSchemas(alice.client, ['second_page']), hidden);
+    const revoked = await alice.client.callTool({
+      name: 'invoke_tool', arguments: { name: 'second_page', arguments: { label: 'revoked' } },
+    });
+    assert.deepEqual(revoked.structuredContent, { code: 'tool_unavailable' });
+    assert.equal(dispatches, 0);
+    assert.equal(alice.transport.sessionId, sessionId);
+    assert.equal(aliceExchanges, 1);
+    hideSecondPage = false;
 
     function invoke(client: Client, label: string, onProgress: (message?: string) => void, signal?: AbortSignal) {
       return client.request({ method: 'tools/call', params: {
@@ -375,10 +408,16 @@ for (const splitIssuer of [false, true]) test(
       assert.deepEqual(reply.content, [{ type: 'text', text: `alice:alice-layout-${pages}:accept:alice` }]);
     }
     const budget = 256 * 1024;
-    const references = await searchQuery('reference', 2);
+    const brief = await searchQuery('reference', 2);
+    assert.equal((brief.structuredContent?.matches as unknown[]).length, 2);
+    assert.doesNotMatch(JSON.stringify(brief), /inputSchema/);
+    assert.deepEqual(brief, await searchQuery('reference', 2, 'brief'));
+    const references = await searchQuery('reference', 2, 'full');
     assert(Buffer.byteLength(JSON.stringify(references)) <= budget);
     assert.equal((references.structuredContent?.matches as unknown[]).length, 1);
     assert.deepEqual(references.structuredContent?.omitted, { oversizedSchemas: 0, responseBudget: 19 });
+    assert.deepEqual((await getSchemas(alice.client, ['reference_0', 'reference_1'])).structuredContent,
+      { code: 'response_too_large' });
     largeCatalogPages = 0;
 
     boundaryDescription = '雪"';
@@ -407,6 +446,10 @@ for (const splitIssuer of [false, true]) test(
     assert.deepEqual(partial.structuredContent?.omitted, { oversizedSchemas: 1, responseBudget: 0 });
     const oversized = await searchQuery('interact_oversized', 1);
     assert.equal(oversized.structuredContent?.code, 'schema_too_large');
+    assert.deepEqual((await getSchemas(alice.client, ['interact_oversized'])).structuredContent,
+      { code: 'schema_too_large' });
+    assert.deepEqual((await getSchemas(alice.client, ['backup'])).structuredContent,
+      { code: 'schema_too_large' });
     const compact = await searchQuery('interact_oversized', 1, 'compact');
     const compactResult = { matches: [{ name: 'interact_oversized', server: 'fixture',
       description: 'A'.repeat(240), annotations: { readOnlyHint: true } }] };
@@ -493,7 +536,7 @@ for (const splitIssuer of [false, true]) test(
     const exposition = await privateMetrics.text();
     assert.match(exposition, /broker_catalog_refresh_total\{outcome="mapping_error"\} 2/);
     assert.match(exposition, /broker_catalog_refresh_total\{outcome="reused"\} [1-9]/);
-    assert.match(exposition, /broker_search_total\{outcome="zero_hits"\} 1/);
+    assert.match(exposition, /broker_search_total\{outcome="zero_hits"\} 2/);
     assert.match(exposition, /broker_search_with_omissions_total 2/);
     assert.match(exposition, /broker_invoke_total\{outcome="outcome_unknown"\} 1/);
     assert.match(exposition, /broker_invoke_total\{outcome="cancelled"\} 1/);

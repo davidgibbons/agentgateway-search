@@ -11,7 +11,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import {
   CallToolRequestSchema, CallToolResultSchema, ElicitRequestSchema, ElicitResultSchema, ErrorCode,
   isJSONRPCErrorResponse, isJSONRPCResultResponse, ListToolsRequestSchema, McpError, ResultSchema,
-  ToolListChangedNotificationSchema,
+  ToolListChangedNotificationSchema, ToolSchema,
 } from '@modelcontextprotocol/sdk/types.js';
 import type { CallToolResult, JSONRPCErrorResponse, RequestId, Tool } from '@modelcontextprotocol/sdk/types.js';
 import type { RequestHandlerExtra } from '@modelcontextprotocol/sdk/shared/protocol.js';
@@ -101,26 +101,29 @@ const accessGrant = 'urn:ietf:params:oauth:token-type:access_token';
 const service = { name: 'tool-broker', version: '1.0.0' };
 
 const searchArgs = z.strictObject({
-  query: z.string().min(1).max(512).refine(value => value.trim().length > 0).optional(),
+  query: z.string().min(1).max(512).regex(/\S/).optional(),
   server: z.string().min(1).optional(),
   limit: z.number().int().min(1).max(10).default(5),
-  detail: z.enum(['full', 'compact']).default('full'),
+  detail: z.enum(['brief', 'compact', 'full']).optional().describe(
+    'Brief and compact omit schemas. Use full to include input schemas. If omitted, keyword queries are brief and exact visible name searches return full detail.',
+  ),
 });
+const schemaArgs = z.strictObject({ names: z.array(z.string().min(1)).min(1).max(10) });
 const invokeArgs = z.strictObject({
   name: z.string().min(1),
   arguments: z.record(z.string(), z.unknown()),
 });
+function inputSchema(schema: z.ZodObject): Tool['inputSchema'] {
+  return ToolSchema.shape.inputSchema.parse(z.toJSONSchema(schema, { io: 'input' }));
+}
+
 const tools: Tool[] = [
-  { name: 'search_tools', description: 'Call with {} to see available services, tool counts, and example names. Supply a query to find tools and their arguments.',
-    inputSchema: { type: 'object', additionalProperties: false, properties: {
-      query: { type: 'string', minLength: 1, maxLength: 512 }, server: { type: 'string', minLength: 1 },
-      limit: { type: 'integer', minimum: 1, maximum: 10, default: 5 },
-      detail: { type: 'string', enum: ['full', 'compact'], default: 'full',
-        description: 'Use compact to shortlist tools without schemas. Search by exact name with limit 1 to load its schema.' },
-    } }, annotations: { readOnlyHint: true } },
+  { name: 'search_tools', description: 'Find tools with a keyword query. Start with brief results, then use get_tool_schemas for selected names. Call with {} to browse available services.',
+    inputSchema: inputSchema(searchArgs), annotations: { readOnlyHint: true } },
+  { name: 'get_tool_schemas', description: 'Get the input schemas and any declared output schemas for up to 10 exact tool names.',
+    inputSchema: inputSchema(schemaArgs), annotations: { readOnlyHint: true } },
   { name: 'invoke_tool', description: 'Call the named tool with its exact arguments. The call may change external state.',
-    inputSchema: { type: 'object', additionalProperties: false, required: ['name', 'arguments'],
-      properties: { name: { type: 'string', minLength: 1 }, arguments: { type: 'object' } } },
+    inputSchema: inputSchema(invokeArgs),
     annotations: { readOnlyHint: false, destructiveHint: true } },
 ];
 
@@ -517,9 +520,12 @@ class Session {
       if (!this.initialized) return fail('initialize_required');
       if (params.task !== undefined) throw new McpError(-32602, 'Task execution is unsupported');
       const search = params.name === 'search_tools' ? searchArgs.safeParse(params.arguments === undefined ? {} : params.arguments) : undefined;
-      const invoke = params.name === 'invoke_tool' ? invokeArgs.safeParse(params.arguments) : undefined;
-      if (!search && !invoke) return fail('tool_unavailable');
-      if (search?.success === false || invoke?.success === false) return fail('invalid_arguments');
+      const schemas = params.name === 'get_tool_schemas' ? schemaArgs.safeParse(params.arguments) : undefined;
+      const invoke = isInvoke ? invokeArgs.safeParse(params.arguments) : undefined;
+      if (!search && !schemas && !invoke) return fail('tool_unavailable');
+      if (search?.success === false || schemas?.success === false || invoke?.success === false) {
+        return fail('invalid_arguments');
+      }
       const client = await this.connectUpstream();
       const { catalog, revision } = await this.refreshCatalog(client);
       signal.throwIfAborted();
@@ -543,13 +549,16 @@ class Session {
           matches: [], omitted: { oversizedSchemas: maxCount, responseBudget: maxCount },
         })));
         const trimmedQuery = query.trim();
-        for (const hit of catalog.candidates(trimmedQuery, server, limit)) {
-          if (detail === 'full' && Buffer.byteLength(JSON.stringify(hit.inputSchema)) > schemaLimit) {
+        const exact = catalog.tools.get(trimmedQuery);
+        const full = detail === 'full' || (detail === undefined && exact !== undefined &&
+          (server === undefined || exact.server === server));
+        for (const { outputSchema: _outputSchema, ...hit } of catalog.candidates(trimmedQuery, server, limit)) {
+          if (full && Buffer.byteLength(JSON.stringify(hit.inputSchema)) > schemaLimit) {
             if (hit.name === trimmedQuery) return fail('schema_too_large');
             omitted.oversizedSchemas++;
             continue;
           }
-          const match = detail === 'compact' ? compactHit(hit) : hit;
+          const match = full ? hit : compactHit(hit);
           const json = JSON.stringify(match);
           // The text copy escapes the hit JSON again. Exclude its two enclosing quotes.
           const size = Buffer.byteLength(json) + Buffer.byteLength(JSON.stringify(json)) - 2 +
@@ -575,6 +584,21 @@ class Session {
         const hasOmissions = omitted.oversizedSchemas > 0 || omitted.responseBudget > 0;
         recordSearch(matches.length, hasOmissions);
         return result({ matches, ...(hasOmissions && { omitted }) });
+      }
+      if (schemas?.success) {
+        const hits = Array.from(new Set(schemas.data.names), name => catalog.tools.get(name));
+        if (!hits.every(hit => hit !== undefined)) return fail('tool_unavailable');
+        const matches = [];
+        for (const hit of hits) {
+          if (Buffer.byteLength(JSON.stringify(hit.inputSchema)) > schemaLimit) return fail('schema_too_large');
+          if (hit.outputSchema && Buffer.byteLength(JSON.stringify(hit.outputSchema)) > schemaLimit) {
+            return fail('schema_too_large');
+          }
+          matches.push({ ...compactHit(hit), inputSchema: hit.inputSchema, outputSchema: hit.outputSchema });
+        }
+        const response = result({ matches });
+        return Buffer.byteLength(JSON.stringify(response)) <= searchBudget
+          ? response : failure('response_too_large');
       }
       if (!invoke?.success) return fail('invalid_arguments');
       const { name, arguments: args } = invoke.data;

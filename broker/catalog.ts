@@ -14,6 +14,7 @@ export const pageSchema = z.object({
     name: z.string().min(1),
     description: z.string().optional(),
     inputSchema: record,
+    outputSchema: record.optional(),
     annotations: record.optional(),
   })),
   nextCursor: z.string().optional(),

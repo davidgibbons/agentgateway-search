@@ -2,7 +2,7 @@
 
 Licensed under the [Apache License, Version 2.0](LICENSE).
 
-The broker exposes `search_tools` and `invoke_tool` at `/mcp` over Streamable HTTP. It exchanges the caller's bearer token for a full-route token and uses the full gateway's tool list and call decisions. A new bearer token requires a new MCP session.
+The broker exposes `search_tools`, `get_tool_schemas`, and `invoke_tool` at `/mcp` over Streamable HTTP. It exchanges the caller's bearer token for a full-route token and uses the full gateway's tool list and call decisions. A new bearer token requires a new MCP session.
 
 ## Build and verify
 
@@ -49,7 +49,7 @@ docker run --rm -p 127.0.0.1:8080:8080 \
 
 Use a private connection from the authenticated lean gateway and route session traffic to the owning replica. The broker negotiates the 2025-06-18 or 2025-11-25 handshake revision independently on each hop. It relays progress and form elicitation on the originating call stream. URL elicitation and stream resumption are outside this profile.
 
-Each search or invoke reads the caller's complete authorized catalog. Concurrent requests in a session can share an in-flight refresh. Visibility reflects that list read, and the full gateway checks authorization again when it receives the call. If a refresh changes the catalog during argument validation, the broker returns `catalog_changed`. Search again for the current definition before invoking. An `outcome_unknown` result means the operation may have completed. Check its effect before issuing another invocation.
+Each search, schema lookup, or invoke reads the caller's complete authorized catalog. Concurrent requests in a session can share an in-flight refresh. Visibility reflects that list read, and the full gateway checks authorization again when it receives the call. If a refresh changes the catalog during argument validation, the broker returns `catalog_changed`. Look up the current definition before invoking. An `outcome_unknown` result means the operation may have completed. Check its effect before issuing another invocation.
 
 The catalog budget is 4 MiB across all decoded `tools/list` results, with up to 32 pages. Tool-call responses have a separate 1 MiB transport limit. The 256 KiB search budget covers the serialized MCP result, including both the structured matches and their text copy. Search returns usable matches with `omitted.oversizedSchemas` or `omitted.responseBudget` when limits exclude ranked hits. An exact match whose schema exceeds 96 KiB returns `schema_too_large` in full detail. For an exact-name lookup with `limit: 1`, the broker drops the description if needed to fit the response budget. If the remaining match still exceeds the budget, it returns `response_too_large`. Validation uses four workers with a bounded schema cache per worker and returns `validation_timeout` if the deadline expires. Schemas may include the OpenAPI `example` annotation. Unknown schema keywords produce `unsupported_schema`.
 
@@ -59,7 +59,13 @@ The broker admits up to 16 pending exchanges within the 256-session capacity. An
 
 Call `search_tools({})` to see which services the caller can use. Each entry in `services` contains the `server` label, its `toolCount`, and up to three qualified tool names in `examples`. Pass `server` to scope the overview to one service. An empty catalog returns `{"services":[]}`. An overview exceeding the 256 KiB search budget returns `response_too_large`.
 
-For exploratory queries, pass `detail: "compact"` to `search_tools` to get qualified names, server labels, one-line descriptions capped at 240 characters, and available MCP risk hints. Search for the chosen tool by exact name with `limit: 1` to load its full schema. Omit `detail` for the default full response. If you already know the tool name and arguments, call `invoke_tool` directly.
+The discovery flow follows [FastMCP Code Mode's staged discovery](https://gofastmcp.com/docs/servers/transforms/code-mode).
+
+1. Use `search_tools` with a keyword query to get ranked qualified names, server labels, one-line descriptions capped at 240 characters, and available MCP risk hints. Use `detail: "brief"` to get that view even for an exact name. `"compact"` is an alias.
+2. Pass the selected qualified names to `get_tool_schemas({ names: [...] })` to get their complete input schemas and any output schemas declared by the upstream tools, in request order. Send up to 10 names per call. If any name is unavailable, the lookup returns `tool_unavailable`. If any input or output schema exceeds 96 KiB, it returns `schema_too_large`. If the batch exceeds the 256 KiB response budget, retry with fewer names.
+3. Call `invoke_tool` with the qualified name and arguments. If you already know both, call it directly.
+
+Searches that exactly match a visible tool name still return full detail by default. Pass `detail: "full"` to include schemas in broader searches.
 
 ## Gateway tool map
 

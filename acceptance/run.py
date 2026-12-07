@@ -247,7 +247,8 @@ def gate(fixture, full_url, candidate_url):
         if candidate_url:
             broker = wait_client(candidate_url, lean)
             clients[case] = broker
-            require(set(broker.catalog()) == {"invoke_tool", "search_tools"}, "Incorrect MVP tool surface")
+            discovery_tools = {"get_tool_schemas", "invoke_tool", "search_tools"}
+            require(set(broker.catalog()) == discovery_tools, "Incorrect broker tool surface")
             # First invoke is intentionally before any search.
             for name in ("private_count", "shared_echo"):
                 before, logs = len(fixture.effects()), len(fixture.calls())
@@ -258,14 +259,21 @@ def gate(fixture, full_url, candidate_url):
                 if allowed:
                     rows = fixture.calls()[logs:]
                     dispatched_once(rows, fixture.subjects[case], name, len(fixture.effects()) - before)
-                reply = broker.call("search_tools", {"query": name})
+                reply = broker.call("search_tools", {"query": name, "detail": "full"})
                 hits = matches(reply)
                 visible_hits(hits, oracle)
+                lookup = broker.call("get_tool_schemas", {"names": [name]})
                 if allowed:
                     require(hits and hits[0]["name"] == name, "Exact match missing from first position")
+                    schemas = matches(lookup)
+                    require([hit["name"] for hit in schemas] == [name], "Exact schema lookup returned the wrong tool")
+                    visible_hits(schemas, oracle)
                 else:
                     require(MARKER not in json.dumps(reply), "Restricted schema leaked in search")
-            require(set(broker.catalog()) == {"invoke_tool", "search_tools"}, "Search changed the tool list")
+                    missing = broker.call("get_tool_schemas", {"names": ["unknown_fixture_tool"]})
+                    require(same_error(lookup, name) == same_error(missing, "unknown_fixture_tool")
+                            and MARKER not in json.dumps(lookup), "Restricted schema leaked in lookup")
+            require(set(broker.catalog()) == discovery_tools, "Discovery changed the tool list")
         print(case, "oracle + broker PASS" if candidate_url else "oracle PASS", flush=True)
     if not candidate_url:
         direct = Client(full_url, fixture.credentials("group")[1])
@@ -298,6 +306,7 @@ def gate(fixture, full_url, candidate_url):
         fixture.clock(expiry)
         before, logs = len(fixture.effects()), len(fixture.requests())
         for reply in (client.call("search_tools", {"query": "private_count"}),
+                      client.call("get_tool_schemas", {"names": ["private_count"]}),
                       invoke(client, "private_count", {"value": "expired"})):
             expired(reply)
         require(len(fixture.effects()) == before and len(fixture.requests()) == logs, "Expired credential used on full route")
